@@ -1,0 +1,307 @@
+# Workflow: CRUD API Courses & Classes
+
+## 0. Use Case Diagram — Luồng dữ liệu
+
+```mermaid
+flowchart TD
+    Client(["🖥️ Client"])
+
+    subgraph API["Express API Server"]
+        direction TB
+
+        subgraph MW["Middleware Layer"]
+            MW1["express.json()\nParse body"]
+            MW2["morgan\nLog HTTP"]
+        end
+
+        subgraph COURSE_FLOW["📘 /api/courses"]
+            direction TB
+            CR["Router"]
+            CC["Controller"]
+            CV["Validator\ncourse.validator.js"]
+            CM["Model\ncreate / update"]
+        end
+
+        subgraph CLASS_FLOW["📗 /api/classes"]
+            direction TB
+            CLR["Router"]
+            CLC["Controller"]
+            CLV["Validator\nclass.validator.js"]
+            CLM["Model\ncreate / update"]
+        end
+
+        subgraph SHARED["Shared Layer"]
+            STORE[("📦 In-memory Store\ncourses[] / classes[]")]
+            RESP["utils/response.js\nsendSuccess / sendError"]
+            LOG["winston Logger\ncombined.log / error.log"]
+        end
+    end
+
+    Client -->|"HTTP Request"| MW1
+    MW1 --> MW2
+    MW2 -->|"POST /api/courses"| CR
+    MW2 -->|"POST /api/classes"| CLR
+
+    CR --> CC
+    CC -->|"validate body"| CV
+    CV -->|"violations[]"| CC
+    CC -->|"create / read / update / delete"| CM
+    CM <-->|"read/write"| STORE
+    CC -->|"log info/error"| LOG
+    CC -->|"format response"| RESP
+
+    CLR --> CLC
+    CLC -->|"validate body"| CLV
+    CLV -->|"violations[]"| CLC
+    CLC -->|"check courseId exists"| STORE
+    CLC -->|"create / read / update / delete"| CLM
+    CLM <-->|"read/write"| STORE
+    CLC -->|"log info/error"| LOG
+    CLC -->|"format response"| RESP
+
+    RESP -->|"JSON Response"| Client
+
+    style COURSE_FLOW fill:#dbeafe,stroke:#3b82f6
+    style CLASS_FLOW fill:#dcfce7,stroke:#22c55e
+    style SHARED fill:#fef9c3,stroke:#eab308
+    style MW fill:#f3e8ff,stroke:#a855f7
+```
+
+---
+
+## Use Case: Actor — Action
+
+```mermaid
+flowchart LR
+    A(["👤 Client / API Consumer"])
+
+    subgraph UC_COURSE["Use Cases: Course"]
+        UC1["📋 Xem danh sách Courses\nGET /api/courses"]
+        UC2["🔍 Xem Course theo ID\nGET /api/courses/:id"]
+        UC3["➕ Tạo Course mới\nPOST /api/courses"]
+        UC4["✏️ Cập nhật Course\nPUT /api/courses/:id"]
+        UC5["🗑️ Xoá Course\nDELETE /api/courses/:id"]
+    end
+
+    subgraph UC_CLASS["Use Cases: Class"]
+        UC6["📋 Xem danh sách Classes\nGET /api/classes"]
+        UC7["🔍 Xem Class theo ID\nGET /api/classes/:id"]
+        UC8["➕ Tạo Class mới\nPOST /api/classes"]
+        UC9["✏️ Cập nhật Class\nPUT /api/classes/:id"]
+        UC10["🗑️ Xoá Class\nDELETE /api/classes/:id"]
+    end
+
+    subgraph INCLUDE["Hệ thống tự động include"]
+        INC1["✅ Validate input"]
+        INC2["📝 Log request"]
+        INC3["📝 Log error"]
+        INC4["🔗 Check courseId tồn tại"]
+    end
+
+    A --> UC1 & UC2 & UC3 & UC4 & UC5
+    A --> UC6 & UC7 & UC8 & UC9 & UC10
+
+    UC3 -.->|include| INC1
+    UC4 -.->|include| INC1
+    UC8 -.->|include| INC1
+    UC9 -.->|include| INC1
+
+    UC8 -.->|include| INC4
+    UC9 -.->|include| INC4
+
+    UC1 & UC2 & UC3 & UC4 & UC5 -.->|include| INC2
+    UC6 & UC7 & UC8 & UC9 & UC10 -.->|include| INC2
+
+    INC1 -.->|extend khi lỗi| INC3
+
+    style UC_COURSE fill:#dbeafe,stroke:#3b82f6
+    style UC_CLASS fill:#dcfce7,stroke:#22c55e
+    style INCLUDE fill:#fef9c3,stroke:#eab308
+```
+
+---
+
+
+## 1. Kiến trúc tổng thể
+
+```mermaid
+graph TD
+    Client(["🖥️ Client\n(Postman / Browser)"])
+
+    subgraph Server["server.js — Express App"]
+        MW_JSON["express.json()\nParse request body"]
+        MW_LOG["morgan + winston\nLog HTTP requests"]
+
+        subgraph Routes
+            R_C["course.routes.js\n/api/courses"]
+            R_CL["class.routes.js\n/api/classes"]
+        end
+
+        subgraph Controllers
+            CTRL_C["course.controller.js"]
+            CTRL_CL["class.controller.js"]
+        end
+
+        subgraph Validators
+            V_C["course.validator.js\nvalidateCreate / validateUpdate"]
+            V_CL["class.validator.js\nvalidateCreate / validateUpdate"]
+        end
+
+        STORE[("📦 data/store.js\nIn-memory Array")]
+        UTILS["utils/response.js\nsendSuccess / sendError"]
+    end
+
+    Client -->|HTTP Request| MW_JSON
+    MW_JSON --> MW_LOG
+    MW_LOG --> Routes
+    R_C --> CTRL_C
+    R_CL --> CTRL_CL
+    CTRL_C --> V_C
+    CTRL_CL --> V_CL
+    V_C -->|violations[]| CTRL_C
+    V_CL -->|violations[]| CTRL_CL
+    CTRL_C <--> STORE
+    CTRL_CL <--> STORE
+    CTRL_C --> UTILS
+    CTRL_CL --> UTILS
+    UTILS -->|JSON Response| Client
+```
+
+---
+
+## 2. Luồng xử lý một Request (chi tiết)
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant MW as Middlewares
+    participant R as Router
+    participant CTRL as Controller
+    participant V as Validator
+    participant DB as In-memory Store
+    participant LOG as Logger (winston)
+
+    C->>MW: HTTP Request (method, url, body)
+    MW->>LOG: Log request (morgan)
+    MW->>R: Route matching
+
+    alt Route không tồn tại
+        R-->>C: 404 { status: "error", message: "Route not found" }
+    end
+
+    R->>CTRL: Gọi handler tương ứng
+
+    rect rgb(240,248,255)
+        note over CTRL,V: Bước Validation
+        CTRL->>V: validateCreate(body) / validateUpdate(body)
+        V-->>CTRL: violations[] (rỗng = hợp lệ)
+
+        alt Có violations
+            CTRL->>LOG: log.error("Validation failed")
+            CTRL-->>C: 400 { status: "error", violations: [...] }
+        end
+    end
+
+    rect rgb(240,255,240)
+        note over CTRL,DB: Bước xử lý CRUD
+        CTRL->>DB: CRUD operation (find / push / splice)
+        DB-->>CTRL: Kết quả (object / array / null)
+
+        alt Không tìm thấy (404)
+            CTRL->>LOG: log.error("Not found")
+            CTRL-->>C: 404 { status: "error", message: "...not found" }
+        end
+    end
+
+    rect rgb(255,255,240)
+        note over CTRL: try-catch bảo vệ
+        CTRL->>LOG: log.info("Success")
+        CTRL-->>C: 200/201 { status: "success", data: {...} }
+    end
+```
+
+---
+
+## 3. Luồng Validation chi tiết
+
+```mermaid
+flowchart TD
+    A["📥 Nhận request body"] --> B{"Kiểm tra từng field"}
+
+    B --> C["Course: name bắt buộc?"]
+    C -->|Thiếu hoặc rỗng| E1["violation: name is required"]
+    C -->|> 255 ký tự| E2["violation: name too long"]
+    C -->|✅ Hợp lệ| OK1["✅"]
+
+    B --> D["Class: courseId tồn tại?"]
+    D -->|Không có| E3["violation: courseId is required"]
+    D -->|Không tìm thấy trong store| E4["violation: Course does not exist"]
+    D -->|✅ Hợp lệ| OK2["✅"]
+
+    B --> F["Class: startDate / endDate format?"]
+    F -->|Sai format YYYY-MM-DD| E5["violation: invalid date format"]
+    F -->|endDate <= startDate| E6["violation: endDate must be after startDate"]
+    F -->|✅ Hợp lệ| OK3["✅"]
+
+    E1 & E2 & E3 & E4 & E5 & E6 --> VIOL["violations[]"]
+
+    VIOL --> G{"violations.length > 0?"}
+    G -->|Có| RES1["❌ 400 Bad Request\n{ status: error, violations: [...] }"]
+    G -->|Không| RES2["✅ Tiếp tục xử lý CRUD"]
+```
+
+---
+
+## 4. Response Format chuẩn
+
+```mermaid
+flowchart LR
+    subgraph SUCCESS["✅ Success Response"]
+        S1["status: 'success'"]
+        S2["message: 'Course created successfully'"]
+        S3["data: { id, name, ... }"]
+    end
+
+    subgraph ERROR_V["❌ Validation Error (400)"]
+        V1["status: 'error'"]
+        V2["message: 'Validation failed'"]
+        V3["violations: [{field, message}, ...]"]
+    end
+
+    subgraph ERROR_S["❌ Server Error (500)"]
+        E1["status: 'error'"]
+        E2["message: 'Internal server error'"]
+    end
+```
+
+---
+
+## 5. Cấu trúc thư mục cuối cùng
+
+```
+challenge2/
+├── server.js                        ← Entry point, mount routes
+├── package.json
+├── logs/
+│   ├── combined.log                 ← Tất cả logs
+│   └── error.log                    ← Chỉ errors
+└── src/
+    ├── data/
+    │   └── store.js                 ← In-memory arrays
+    ├── models/
+    │   ├── course.model.js          ← createCourse()
+    │   └── class.model.js           ← createClass()
+    ├── validators/
+    │   ├── course.validator.js      ← validateCreate/Update
+    │   └── class.validator.js      ← validateCreate/Update + date logic
+    ├── middlewares/
+    │   └── logger.middleware.js     ← winston + morgan
+    ├── controllers/
+    │   ├── course.controller.js     ← CRUD + try-catch + log
+    │   └── class.controller.js     ← CRUD + try-catch + log
+    ├── routes/
+    │   ├── course.routes.js         ← /api/courses
+    │   └── class.routes.js         ← /api/classes
+    └── utils/
+        └── response.js              ← sendSuccess / sendError
+```
