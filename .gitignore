@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Environment Variables (Bảo mật sếp ơi)
+.env
+
+# Logs (Winston)
+challenge3_v2/logs/
+challenge3/logs/
+*.log
+
+# Temporary test files
+*.txt
+show_db.js
+v2_register_test.js
+test_api.js
+db_results.txt
+v2_results.txt
+v2_full_check.txt
+final_auth_check.txt
